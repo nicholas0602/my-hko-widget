@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HK Weather Warning Card V2</title>
+  <style>
+    :root { --bg:#fff; --fg:#000; --muted:#333; --line:#000; }
+    * { box-sizing:border-box; }
+    html, body {
+      margin:0; padding:0; width:280px; height:230px; overflow:hidden;
+      background:var(--bg); color:var(--fg);
+      font-family: Arial, "Noto Sans TC", sans-serif;
+    }
+    body { border:2px solid var(--line); border-radius:10px; padding:12px 14px; }
+    .wrap { height:100%; display:grid; grid-template-rows:auto auto 1fr auto; gap:8px; }
+    .title { font-size:18px; line-height:1.1; font-weight:700; border-bottom:2px solid var(--line); padding-bottom:6px; }
+    .status { font-size:13px; color:var(--muted); min-height:16px; }
+    .main { display:flex; flex-direction:column; gap:8px; overflow:hidden; }
+    .headline {
+      font-size:28px; line-height:1.12; font-weight:700;
+      display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+    }
+    .detail {
+      font-size:15px; line-height:1.2; color:var(--muted);
+      display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+    }
+    .time { font-size:13px; color:var(--muted); border-top:1px solid var(--line); padding-top:6px; }
+    .warn { display:inline-block; border:1.5px solid var(--line); padding:1px 6px; font-size:12px; font-weight:700; line-height:1.3; align-self:flex-start; }
+    .error { font-size:16px; line-height:1.3; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="title">天氣警告一覽</div>
+    <div id="status" class="status">準備讀取資料…</div>
+    <div class="main" id="content"><div>讀取中…</div></div>
+    <div id="time" class="time">資料來源：香港天文台</div>
+  </main>
+
+  <script>
+    const API_URL = 'https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warningInfo&lang=tc';
+    const statusEl = document.getElementById('status');
+    const contentEl = document.getElementById('content');
+    const timeEl = document.getElementById('time');
+
+    function shorten(text, max = 24) {
+      if (!text) return '';
+      return text.length > max ? text.slice(0, max) + '…' : text;
+    }
+
+    function clean(text) {
+      return (text || '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/。/g, ' ')
+        .trim();
+    }
+
+    function pickHeadline(list) {
+      if (!Array.isArray(list) || !list.length) return null;
+      const candidates = [];
+      for (const item of list) {
+        for (const key of ['name', 'warningStatement', 'contents', 'type']) {
+          if (typeof item[key] === 'string' && item[key].trim()) {
+            candidates.push(clean(item[key]));
+          }
+        }
+      }
+      return candidates.find(Boolean) || null;
+    }
+
+    function pickTime(obj) {
+      const times = [];
+      const walk = (x) => {
+        if (!x || typeof x !== 'object') return;
+        for (const [k, v] of Object.entries(x)) {
+          if (typeof v === 'string' && /(\d{1,2}:\d{2})/.test(v)) times.push(v.match(/(\d{1,2}:\d{2})/)[1]);
+          else if (v && typeof v === 'object') walk(v);
+        }
+      };
+      walk(obj);
+      return times[0] || '';
+    }
+
+    function renderNoWarning(data) {
+      statusEl.textContent = '目前沒有生效警告';
+      contentEl.innerHTML = `
+        <div class="headline">現時無天氣警告</div>
+        <div class="detail">香港現時並無天氣警告生效。</div>
+      `;
+      const hhmm = pickTime(data);
+      timeEl.textContent = hhmm ? `更新時間：${hhmm}` : '資料來源：香港天文台';
+    }
+
+    function renderWarning(data) {
+      const summary = data.Warning_Summary || data.warningSummary || [];
+      const special = data.Special_Warning || data.specialWarning || [];
+      const reminder = data.Reminder_Warning || data.reminderWarning || [];
+      const headline = pickHeadline(summary) || pickHeadline(special) || pickHeadline(reminder) || '有天氣警告生效';
+      const detail = pickHeadline(special) || pickHeadline(reminder) || pickHeadline(summary) || headline;
+      const hhmm = pickTime(data);
+
+      statusEl.textContent = '已整理成短句顯示';
+      contentEl.innerHTML = `
+        <div class="warn">生效中</div>
+        <div class="headline">${shorten(headline, 18)}</div>
+        <div class="detail">${shorten(detail, 32)}</div>
+      `;
+      timeEl.textContent = hhmm ? `更新時間：${hhmm}` : '資料來源：香港天文台';
+    }
+
+    async function loadWarning() {
+      try {
+        statusEl.textContent = '正在讀取香港天氣警告…';
+        const res = await fetch(API_URL, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+
+        const summary = data.Warning_Summary || data.warningSummary || [];
+        const special = data.Special_Warning || data.specialWarning || [];
+        const reminder = data.Reminder_Warning || data.reminderWarning || [];
+        const hasWarning = [summary, special, reminder].some(arr => Array.isArray(arr) && arr.length > 0);
+
+        if (hasWarning) renderWarning(data);
+        else renderNoWarning(data);
+      } catch (err) {
+        statusEl.textContent = '更新失敗';
+        contentEl.innerHTML = `<div class="error">未能讀取天文台資料。<br>${err.message}</div>`;
+        timeEl.textContent = '請檢查 Web Content 是否可連外網';
+      }
+    }
+
+    loadWarning();
+  </script>
+</body>
+</html>
